@@ -1,0 +1,24 @@
+{
+  "name": "@chickibambonichicki/tapeback",
+  "version": "0.1.0",
+  "description": "Authenticated deterministic trace comparison and human-review workflow for Tapeback",
+  "type": "module",
+  "license": "MIT",
+  "preferGlobal": true,
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "bin": {
+    "tapeback": "bin/tapeback.js"
+  },
+  "files": [
+    "bin",
+    "lib",
+    "README.md",
+    "CHANGELOG.md"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "pack:verify": "npm pack --dry-run"
+  }
+}

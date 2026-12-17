@@ -1,0 +1,5 @@
+node_modules/
+.env*
+*.tgz
+test/fixture-*
+npm-debug.log*
