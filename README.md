@@ -7,7 +7,7 @@ Verified-account trace comparison with redaction before upload. **This release c
 Install the public GitHub release tarball. This checks the distributed package itself, not an `npm install tapeback` shortcut, which is not this project.
 
 ```bash
-npm install --global https://github.com/chickibambonichicki-tapeback-v0.1.0/download/chickibambonichicki-tapeback-0.1.0.tgz
+npm install --global https://github.com/chickibambonichicki/tapeback-cli/releases/download/v0.1.0/chickibambonichicki-tapeback-0.1.0.tgz
 tapeback --version
 ```
 
@@ -20,7 +20,7 @@ npm test
 npm install --global .
 ```
 
-Package name: `@chickibambonichicki/tapeback`, version `0.1.0`; public registry availability is not asserted. Distribution is a signed GitHub-account release asset.
+Package name: `@chickibambonichicki/tapeback`, version `0.1.0`; public registry availability is not asserted. Distribution is a GitHub release from the publisher account, not a cryptographic signature.
 
 ## First authenticated comparison
 
