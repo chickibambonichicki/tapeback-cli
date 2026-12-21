@@ -1,3 +1,8 @@
+# 0.4.0
+- The repository is a GitHub Action (`uses: chickibambonichicki/tapeback-cli@v0.4.0`). In `mode: status` it puts a Tapeback commit status on the pull request that turns green once every changed group is marked Expected, updated as groups are marked, with no new CI run. `mode: exit` keeps the exit-code gate.
+- `replay --github` sends the repository and the pull request's head commit from GitHub Actions; `--github-repo` and `--github-sha` name them anywhere else. A status that could not be set fails the command instead of passing silently.
+- Results from `replay --agent` come back in the order of the tapes, whichever step finishes first.
+
 # 0.3.0
 - The pull-request check closes after review: `--fail-on-change` now exits 2 only while a changed group is unmarked or marked Regression, not whenever something changed.
 - Marks carry to later runs: a group that shows the same change on the same recorded steps starts with the earlier mark, its reviewer and reason, so re-running CI after the review passes.

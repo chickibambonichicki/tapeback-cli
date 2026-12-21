@@ -1,0 +1,77 @@
+name: Tapeback replay
+description: Replay last week's recorded conversations against your changed agent and hold the pull request until every changed group is marked.
+author: Tapeback
+branding:
+  icon: rewind
+  color: green
+
+inputs:
+  key:
+    description: Workspace key (tbk_…) from Settings → CLI access. Store it as a repository secret.
+    required: true
+  agent:
+    description: Command that runs your changed agent for one step. It reads {"tape","step","messages"} as JSON on stdin and prints the next step. Leave empty to compare candidate steps already attached to the latest import.
+    required: false
+    default: ''
+  mode:
+    description: >-
+      "status" (default) puts a Tapeback commit status on the pull request that turns green once every
+      changed group is marked Expected, without re-running this job; it needs a GitHub token saved in
+      Tapeback settings. "exit" fails this job while a group is unmarked or marked Regression.
+    required: false
+    default: status
+  pr:
+    description: Name of the run in the Tapeback report.
+    required: false
+    default: ${{ github.event.pull_request.title || github.ref_name }}
+  scope:
+    description: Which tapes to replay with an agent, week (default), latest-import or all.
+    required: false
+    default: week
+  sample:
+    description: How many tapes to replay, at most 500.
+    required: false
+    default: '100'
+  concurrency:
+    description: Agent steps run at once.
+    required: false
+    default: '4'
+  timeout:
+    description: Seconds allowed for one agent step.
+    required: false
+    default: '60'
+  url:
+    description: Tapeback address.
+    required: false
+    default: https://tapeback.codes
+
+runs:
+  using: composite
+  steps:
+    - name: Install the Tapeback CLI
+      shell: bash
+      run: npm install --global --no-audit --no-fund "$GITHUB_ACTION_PATH"
+    - name: Replay and report the check
+      shell: bash
+      # Inputs travel as environment variables, never pasted into the script.
+      env:
+        TAPEBACK_KEY: ${{ inputs.key }}
+        TAPEBACK_URL: ${{ inputs.url }}
+        TB_AGENT: ${{ inputs.agent }}
+        TB_MODE: ${{ inputs.mode }}
+        TB_PR: ${{ inputs.pr }}
+        TB_SCOPE: ${{ inputs.scope }}
+        TB_SAMPLE: ${{ inputs.sample }}
+        TB_CONCURRENCY: ${{ inputs.concurrency }}
+        TB_TIMEOUT: ${{ inputs.timeout }}
+      run: |
+        args=(replay --pr "${TB_PR:-Pull request}")
+        if [ -n "$TB_AGENT" ]; then
+          args+=(--agent "$TB_AGENT" --scope "$TB_SCOPE" --sample "$TB_SAMPLE" --concurrency "$TB_CONCURRENCY" --timeout "$TB_TIMEOUT")
+        fi
+        case "$TB_MODE" in
+          status) args+=(--github) ;;
+          exit) args+=(--fail-on-change) ;;
+          *) echo "::error::mode must be status or exit, not \"$TB_MODE\"" >&2; exit 1 ;;
+        esac
+        tapeback "${args[@]}"

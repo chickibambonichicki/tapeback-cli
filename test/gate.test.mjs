@@ -11,9 +11,11 @@ import assert from 'node:assert/strict';
 const dir=path.dirname(fileURLToPath(import.meta.url));const cli=path.resolve(dir,'../bin/tapeback.js');
 const testKey='tbk_'+'y'.repeat(43);
 let server,reply=()=>({}),requests=[];
-function run(args){return new Promise((resolve,reject)=>{
+function run(args,extraEnv={}){return new Promise((resolve,reject)=>{
  const home=fs.mkdtempSync(path.join(os.tmpdir(),'tapeback-gate-'));
- const child=spawn(process.execPath,[cli,...args],{env:{...process.env,TAPEBACK_CONFIG_HOME:home,TAPEBACK_KEY:testKey,TAPEBACK_URL:`http://127.0.0.1:${server.address().port}`},stdio:['ignore','pipe','pipe']});let output='';
+ const env={...process.env,TAPEBACK_CONFIG_HOME:home,TAPEBACK_KEY:testKey,TAPEBACK_URL:`http://127.0.0.1:${server.address().port}`,...extraEnv};
+ for(const k of ['GITHUB_REPOSITORY','GITHUB_SHA','GITHUB_EVENT_PATH'])if(!(k in extraEnv))delete env[k];
+ const child=spawn(process.execPath,[cli,...args],{env,stdio:['ignore','pipe','pipe']});let output='';
  child.stdout.on('data',b=>output+=b.toString());child.stderr.on('data',b=>output+=b.toString());child.on('error',reject);
  child.on('exit',code=>{fs.rmSync(home,{recursive:true,force:true});resolve({code,output});});
 })}
@@ -64,4 +66,36 @@ test('against a server without a gate, any change still blocks, as in 0.2',async
  reply=()=>({groups:[{id:1,title:'Skipped a question',changed:true,count:2}]});
  const {code}=await run(['replay','--fail-on-change']);
  assert.equal(code,2);
+});
+
+test('--github sends the pull request head commit and reports the status it set',async()=>{
+ const event=path.join(os.tmpdir(),`tapeback-event-${process.pid}.json`);
+ const head='b'.repeat(40);fs.writeFileSync(event,JSON.stringify({pull_request:{head:{sha:head}}}));
+ reply=()=>({runId:'tb-run-2',groups:[group(null)],gate:{pass:false,changedGroups:1,unmarked:1,regressions:0,carried:0},github:{state:'pending',description:'1 of 1 changed group needs a mark',error:null}});
+ const env={GITHUB_REPOSITORY:'acme/agent',GITHUB_SHA:'c'.repeat(40),GITHUB_EVENT_PATH:event};
+ const {code,output}=await run(['replay','--pr','prompt v2','--github'],env);
+ assert.equal(code,0,output);
+ assert.deepEqual(requests.at(-1).github,{repo:'acme/agent',sha:head},'the head of the pull request, not the merge commit');
+ assert.match(output,/GitHub status on acme\/agent@bbbbbbb: pending \(1 of 1 changed group needs a mark\)/);
+ reply=()=>({runId:'tb-run-2',groups:[group(null)],gate:{pass:false,changedGroups:1,unmarked:1,regressions:0,carried:0},github:{error:'No GitHub token is saved in Settings, so the commit status was not set.'}});
+ const missing=await run(['replay','--github'],env);
+ assert.equal(missing.code,1,'an unset status must not pass silently');
+ assert.match(missing.output,/No GitHub token/);
+ fs.rmSync(event,{force:true});
+});
+
+test('--github outside GitHub Actions needs the repository and commit named',async()=>{
+ const {code,output}=await run(['replay','--github']);
+ assert.equal(code,1);assert.match(output,/--github-repo owner\/name and --github-sha/);
+ reply=()=>({runId:'tb-run-2',groups:[],gate:{pass:true,changedGroups:0,unmarked:0,regressions:0,carried:0},github:{state:'success',description:'Nothing changed',error:null}});
+ const named=await run(['replay','--github-repo','acme/agent','--github-sha','d'.repeat(40)]);
+ assert.equal(named.code,0,named.output);assert.deepEqual(requests.at(-1).github,{repo:'acme/agent',sha:'d'.repeat(40)});
+});
+
+test('the GitHub Action passes its inputs through the environment, never into the script',()=>{
+ const action=fs.readFileSync(path.resolve(dir,'../action.yml'),'utf8');
+ const script=action.split('run: |')[1]||'';
+ assert.ok(!script.includes('${{'),'no expression inside the shell script');
+ assert.match(action,/TB_AGENT: \$\{\{ inputs.agent \}\}/);
+ assert.match(action,/status\) args\+=\(--github\)/);
 });

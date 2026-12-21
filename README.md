@@ -11,7 +11,7 @@ Install the public GitHub release tarball. This checks the distributed package i
 shortcut, which is not this project.
 
 ```bash
-npm install --global https://github.com/chickibambonichicki/tapeback-cli/releases/download/v0.3.0/chickibambonichicki-tapeback-0.3.0.tgz
+npm install --global https://github.com/chickibambonichicki/tapeback-cli/releases/download/v0.4.0/chickibambonichicki-tapeback-0.4.0.tgz
 tapeback --version
 ```
 
@@ -24,7 +24,7 @@ npm test
 npm install --global .
 ```
 
-Package name: `@chickibambonichicki/tapeback`, version `0.3.0`; public registry availability is not asserted.
+Package name: `@chickibambonichicki/tapeback`, version `0.4.0`; public registry availability is not asserted.
 Distribution is a GitHub release from the publisher account, not a cryptographic signature.
 
 ## Log in
@@ -93,6 +93,41 @@ Options: `--concurrency 4`, `--timeout 60` (seconds per step), `--fail-on-change
 group is unmarked or marked Regression, so the pull request waits for review). The command prints each changed group
 with its mark and the report URL; open it to give every changed group your name, Expected or Regression, and a
 reason. After a full review you can publish a read-only link.
+
+## GitHub Actions
+
+The repository is also a GitHub Action. With `mode: status` (the default) it puts a **Tapeback** commit
+status on the pull request's head commit. The status waits while a changed group needs a mark, fails while one is
+marked Regression, and turns green once every changed group is marked Expected. It updates as people mark the
+groups in the report, so nobody has to re-run the job.
+
+```yaml
+on: pull_request
+jobs:
+  tapeback:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - uses: chickibambonichicki/tapeback-cli@v0.4.0
+        with:
+          key: ${{ secrets.TAPEBACK_KEY }}
+          agent: node ci/agent.mjs
+```
+
+Then:
+
+1. In Tapeback, Settings → GitHub check: save a fine-grained personal access token for the repository with
+   **Commit statuses: Read and write** and nothing else. It is stored encrypted.
+2. On GitHub, add **Tapeback** as a required status check in the branch protection rules.
+
+`mode: exit` instead fails the job while a group is unmarked or marked Regression (then re-run the job after the
+review). Other inputs: `pr`, `scope`, `sample`, `concurrency`, `timeout`, `url`.
+
+Outside the Action: `tapeback replay --github` in GitHub Actions, or `--github-repo owner/name --github-sha <commit>`
+anywhere else.
 
 ## The pull-request check
 

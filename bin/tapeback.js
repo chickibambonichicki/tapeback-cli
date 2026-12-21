@@ -6,7 +6,7 @@ import {replayTapes} from '../lib/runner.mjs';
 const pieces=process.argv.slice(2),command=pieces[0];
 const get=(flag)=>{const i=pieces.indexOf(flag);return i<0?null:pieces[i+1]};
 const has=(flag)=>pieces.includes(flag);
-const version='0.3.0';
+const version='0.4.0';
 const options={home:process.env.TAPEBACK_CONFIG_HOME || path.join(process.env.APPDATA||process.env.XDG_CONFIG_HOME||path.join(os.homedir(),'.config'),'tapeback')};
 function readConfig(){try{return JSON.parse(fs.readFileSync(path.join(options.home,'session.json'),'utf8'))}catch{return {}}}
 function writeConfig(config){fs.mkdirSync(options.home,{recursive:true,mode:0o700});const target=path.join(options.home,'session.json');const temp=target+'.tmp';fs.writeFileSync(temp,JSON.stringify(config),{mode:0o600});fs.renameSync(temp,target);fs.chmodSync(target,0o600);}
@@ -21,7 +21,7 @@ Replay recorded conversations against your changed agent in CI, then review ever
   tapeback import --sample                         Import two labelled example tapes
   tapeback replay --agent "node agent.js"          Run your agent on each recorded step and compare
           [--scope week|latest-import|all] [--sample 100] [--concurrency 4] [--timeout 60]
-          [--pr "prompt v2"] [--fail-on-change]
+          [--pr "prompt v2"] [--fail-on-change] [--github]
   tapeback replay [--pr "…"]                       Compare candidate steps already in the latest import
   tapeback check [--run tb-…]                      Exit 0 once every changed group of the run (default:
                                                    the latest) is marked Expected, 2 while it is not
@@ -30,6 +30,11 @@ Replay recorded conversations against your changed agent in CI, then review ever
 
 The agent command reads {"tape","step","messages"} JSON on stdin and prints its next step:
 plain text, {"content":"…"} or {"tool":"…","args":{…}}. Tool results come from the tape.
+
+--github (in GitHub Actions) puts the run's check on the pull request's commit as a "Tapeback"
+status that turns green once every changed group is marked Expected, without a new CI run. It
+needs a GitHub token saved in the workspace settings. Elsewhere: --github-repo owner/name
+--github-sha <commit>.
 
 --fail-on-change exits 2 while any changed group is unmarked or marked Regression. Marks
 carry to later runs that show the same change on the same recorded steps, so re-running the
@@ -45,6 +50,15 @@ const samples=[
 ];
 const markText=(m)=>m?` — ${m.decision}${m.carriedFrom?`, carried from ${m.carriedFrom}`:''} (${m.reviewer})`:' — unmarked';
 const blockText=(g)=>[g.unmarked?`${g.unmarked} group${g.unmarked===1?'':'s'} unmarked`:'',g.regressions?`${g.regressions} group${g.regressions===1?'':'s'} marked Regression`:''].filter(Boolean).join(', ');
+// Where the check goes on GitHub: --github reads the repository and the pull request's head
+// commit from GitHub Actions; --github-repo and --github-sha name them anywhere else.
+function githubTarget(){
+ if(!has('--github')&&!get('--github-repo'))return null;
+ let repo=get('--github-repo')||process.env.GITHUB_REPOSITORY||'';let sha=get('--github-sha')||'';
+ if(!sha){sha=process.env.GITHUB_SHA||'';try{const event=JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH,'utf8'));sha=event.pull_request?.head?.sha||sha;}catch{}}
+ if(!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)||!/^[0-9a-f]{40}$/i.test(sha))throw new Error('--github needs GitHub Actions, or --github-repo owner/name and --github-sha <40-character commit>.');
+ return {repo,sha};
+}
 const PART_TRACES=200,PART_BYTES=900_000;
 function parts(traces){
  const out=[];let cur=[];let size=2;
@@ -83,6 +97,7 @@ try{
   console.log(`Imported ${imported} redacted tape${imported===1?'':'s'}. The workspace now holds ${result.traceCount}.`);
  }else if(command==='replay'){
   const pr=get('--pr')||'CLI candidate comparison';
+  const github=githubTarget();
   let result;
   if(get('--agent')){
    const scope=get('--scope')||'week';
@@ -93,10 +108,10 @@ try{
    let last=0;
    const {steps,results}=await replayTapes(tapes,get('--agent'),{timeoutMs:Math.max(1,Number(get('--timeout')||60))*1000,concurrency:Math.max(1,Math.min(16,Number(get('--concurrency')||4)||4)),onProgress:(d,t)=>{if(d===t||d-last>=25){last=d;console.log(`  ${d} of ${t} agent steps`)}}});
    const body=JSON.stringify({results});if(Buffer.byteLength(body)>1_000_000)throw new Error('The replay results exceed 1 MB; lower --sample.');
-   result=await client.request('replay',{pr,results});
+   result=await client.request('replay',{pr,results,...(github?{github}:{})});
    console.log(`Replayed ${steps} agent step${steps===1?'':'s'} in ${tapes.length} tape${tapes.length===1?'':'s'}.`);
   }else{
-   result=await client.request('replay',{pr,scope:get('--scope')||'latest-import'});
+   result=await client.request('replay',{pr,scope:get('--scope')||'latest-import',...(github?{github}:{})});
   }
   const run=result.runs[0];
   console.log(`Persisted ${run.count} conversation comparison(s), changed: ${run.changed}.`);
@@ -106,6 +121,12 @@ try{
   const changedAny=Number(run.changed)>0;
   const gate=result.gate||{pass:!changedAny,unmarked:changedAny?1:0,regressions:0,carried:0,changedGroups:changedAny?1:0};
   console.log(gate.pass?(gate.changedGroups?`Every changed group is already marked Expected${gate.carried?` (${gate.carried} carried from earlier reviews)`:''}: ${url}`:`Nothing changed: ${url}`):`Review required in the workspace: ${url}`);
+  if(github){
+   const g=result.github;
+   if(!g)throw new Error('This Tapeback server does not set GitHub statuses yet.');
+   if(g.error){console.error(`tapeback: ${g.error}`);process.exitCode=1;}
+   else console.log(`GitHub status on ${github.repo}@${github.sha.slice(0,7)}: ${g.state} (${g.description}).`);
+  }
   if(has('--fail-on-change')&&!gate.pass){console.error(result.gate?`tapeback: ${blockText(gate)}. Mark each group at ${url}, then re-run this job or run tapeback check --run ${runId}.`:`tapeback: ${run.changed} conversation${Number(run.changed)===1?'':'s'} changed; review before merging: ${url}`);process.exitCode=2;}
  }else if(command==='check'){
   const {check}=await client.request('check',get('--run')?{runId:get('--run')}:{});

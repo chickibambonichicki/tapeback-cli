@@ -1,6 +1,6 @@
 {
   "name": "@chickibambonichicki/tapeback",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Authenticated deterministic trace comparison and human-review workflow for Tapeback",
   "type": "module",
   "license": "MIT",
@@ -12,6 +12,7 @@
     "tapeback": "bin/tapeback.js"
   },
   "files": [
+    "action.yml",
     "bin",
     "lib",
     "README.md",
