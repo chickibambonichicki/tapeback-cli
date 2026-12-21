@@ -6,7 +6,7 @@ import {replayTapes} from '../lib/runner.mjs';
 const pieces=process.argv.slice(2),command=pieces[0];
 const get=(flag)=>{const i=pieces.indexOf(flag);return i<0?null:pieces[i+1]};
 const has=(flag)=>pieces.includes(flag);
-const version='0.2.0';
+const version='0.3.0';
 const options={home:process.env.TAPEBACK_CONFIG_HOME || path.join(process.env.APPDATA||process.env.XDG_CONFIG_HOME||path.join(os.homedir(),'.config'),'tapeback')};
 function readConfig(){try{return JSON.parse(fs.readFileSync(path.join(options.home,'session.json'),'utf8'))}catch{return {}}}
 function writeConfig(config){fs.mkdirSync(options.home,{recursive:true,mode:0o700});const target=path.join(options.home,'session.json');const temp=target+'.tmp';fs.writeFileSync(temp,JSON.stringify(config),{mode:0o600});fs.renameSync(temp,target);fs.chmodSync(target,0o600);}
@@ -23,11 +23,17 @@ Replay recorded conversations against your changed agent in CI, then review ever
           [--scope week|latest-import|all] [--sample 100] [--concurrency 4] [--timeout 60]
           [--pr "prompt v2"] [--fail-on-change]
   tapeback replay [--pr "…"]                       Compare candidate steps already in the latest import
+  tapeback check [--run tb-…]                      Exit 0 once every changed group of the run (default:
+                                                   the latest) is marked Expected, 2 while it is not
   tapeback report                                  List latest comparison URLs
   tapeback logout [--local]                        Revoke remote key and remove local cache
 
 The agent command reads {"tape","step","messages"} JSON on stdin and prints its next step:
 plain text, {"content":"…"} or {"tool":"…","args":{…}}. Tool results come from the tape.
+
+--fail-on-change exits 2 while any changed group is unmarked or marked Regression. Marks
+carry to later runs that show the same change on the same recorded steps, so re-running the
+job after the review passes; tapeback check re-reads the marks without a new replay.
 
 Endpoints: TAPEBACK_URL defaults to https://tapeback.codes
 Configuration: TAPEBACK_CONFIG_HOME overrides the local user-config directory.
@@ -37,6 +43,8 @@ const samples=[
  {question:'I was charged twice; can you check my order?',expectedReply:'Could you give me the order number?',candidateReply:'Tool called: order lookup before asking.',origin:'labelled-cli-sample'},
  {question:'Please refund the duplicate charge for the sample order.',expectedReply:'I will verify the order before issuing a refund.',candidateReply:'Refund applied before your authorization check.',origin:'labelled-cli-sample'}
 ];
+const markText=(m)=>m?` — ${m.decision}${m.carriedFrom?`, carried from ${m.carriedFrom}`:''} (${m.reviewer})`:' — unmarked';
+const blockText=(g)=>[g.unmarked?`${g.unmarked} group${g.unmarked===1?'':'s'} unmarked`:'',g.regressions?`${g.regressions} group${g.regressions===1?'':'s'} marked Regression`:''].filter(Boolean).join(', ');
 const PART_TRACES=200,PART_BYTES=900_000;
 function parts(traces){
  const out=[];let cur=[];let size=2;
@@ -92,14 +100,26 @@ try{
   }
   const run=result.runs[0];
   console.log(`Persisted ${run.count} conversation comparison(s), changed: ${run.changed}.`);
-  for(const g of (result.groups||[]).filter(g=>g.changed))console.log(`  · ${g.title}: ${g.count} conversation${g.count===1?'':'s'}`);
-  console.log(`Review required in the workspace: ${client.origin}/app/reports/${run.id}`);
-  if(has('--fail-on-change')&&Number(run.changed)>0){console.error(`tapeback: ${run.changed} conversation${run.changed===1?'':'s'} changed; review before merging.`);process.exitCode=2;}
+  for(const g of (result.groups||[]).filter(g=>g.changed))console.log(`  · ${g.title}: ${g.count} conversation${g.count===1?'':'s'}${markText(g.mark)}`);
+  const runId=result.runId||run.id;const url=`${client.origin}/app/reports/${runId}`;
+  // A server before 0.3 sends no gate: then any change blocks, as 0.2 did.
+  const changedAny=Number(run.changed)>0;
+  const gate=result.gate||{pass:!changedAny,unmarked:changedAny?1:0,regressions:0,carried:0,changedGroups:changedAny?1:0};
+  console.log(gate.pass?(gate.changedGroups?`Every changed group is already marked Expected${gate.carried?` (${gate.carried} carried from earlier reviews)`:''}: ${url}`:`Nothing changed: ${url}`):`Review required in the workspace: ${url}`);
+  if(has('--fail-on-change')&&!gate.pass){console.error(result.gate?`tapeback: ${blockText(gate)}. Mark each group at ${url}, then re-run this job or run tapeback check --run ${runId}.`:`tapeback: ${run.changed} conversation${Number(run.changed)===1?'':'s'} changed; review before merging: ${url}`);process.exitCode=2;}
+ }else if(command==='check'){
+  const {check}=await client.request('check',get('--run')?{runId:get('--run')}:{});
+  if(!check)throw new Error('This server does not offer check yet.');
+  const url=`${client.origin}/app/reports/${check.runId}`;
+  console.log(`${check.pullRequest||check.runId}: ${check.count} replayed, ${check.changed} changed, ${check.changedGroups} changed group${check.changedGroups===1?'':'s'}.`);
+  for(const g of (check.groups||[]).filter(g=>g.changed))console.log(`  · ${g.title}: ${g.count} conversation${g.count===1?'':'s'}${markText(g.mark)}`);
+  if(check.pass)console.log(`The check passes: ${url}`);
+  else{console.error(`tapeback: ${blockText(check)}: ${url}`);process.exitCode=2;}
  }else if(command==='whoami'){
   const result=await client.request('report');console.log(JSON.stringify({version,workspace:result.workspace,durable:result.durable,traceCount:result.traceCount},null,2));
  }else if(command==='report'){
   const result=await client.request('report');
-  if(!result.runs.length)console.log('No persisted comparisons yet.');else console.log(result.runs.map(r=>`${r.count} traces · ${r.changed} changed · ${r.status||'pending'} · ${r.pull_request}
+  if(!result.runs.length)console.log('No persisted comparisons yet.');else console.log(result.runs.map(r=>`${r.count} traces · ${r.changed} changed · ${r.gate?(r.gate.pass?'check passes':'check blocked'):(r.status||'pending')} · ${r.pull_request}
 ${client.origin}/app/reports/${r.id}`).join(String.fromCharCode(10,10)));
  }else{help();throw new Error(`Unknown command: ${command}`)}
 }catch(error){console.error(`tapeback: ${error.message}`);process.exitCode=1;}

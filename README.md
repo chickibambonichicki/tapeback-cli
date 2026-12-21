@@ -11,7 +11,7 @@ Install the public GitHub release tarball. This checks the distributed package i
 shortcut, which is not this project.
 
 ```bash
-npm install --global https://github.com/chickibambonichicki/tapeback-cli/releases/download/v0.2.0/chickibambonichicki-tapeback-0.2.0.tgz
+npm install --global https://github.com/chickibambonichicki/tapeback-cli/releases/download/v0.3.0/chickibambonichicki-tapeback-0.3.0.tgz
 tapeback --version
 ```
 
@@ -24,7 +24,7 @@ npm test
 npm install --global .
 ```
 
-Package name: `@chickibambonichicki/tapeback`, version `0.2.0`; public registry availability is not asserted.
+Package name: `@chickibambonichicki/tapeback`, version `0.3.0`; public registry availability is not asserted.
 Distribution is a GitHub release from the publisher account, not a cryptographic signature.
 
 ## Log in
@@ -89,10 +89,30 @@ process.stdin.on('data', (c) => (input += c)).on('end', async () => {
 });
 ```
 
-Options: `--concurrency 4`, `--timeout 60` (seconds per step), `--fail-on-change` (exit code 2 when any conversation
-changed, so the pull request waits for review). The command prints each changed group and the report URL; open it
-to give every changed group your name, Expected or Regression, and a reason. After a full review you can publish a
-read-only link.
+Options: `--concurrency 4`, `--timeout 60` (seconds per step), `--fail-on-change` (exit code 2 while any changed
+group is unmarked or marked Regression, so the pull request waits for review). The command prints each changed group
+with its mark and the report URL; open it to give every changed group your name, Expected or Regression, and a
+reason. After a full review you can publish a read-only link.
+
+## The pull-request check
+
+The check passes only when every changed group of the run is marked **Expected**. An unmarked group waits for a
+person; a **Regression** keeps the change out until the agent is fixed and replayed again.
+
+Marks carry to later runs. When a later run shows the same kind of change on the same recorded steps, that group
+starts with the earlier mark, with the original reviewer and reason, and the report says which run it came from.
+So the usual loop is:
+
+1. CI runs `tapeback replay --agent … --fail-on-change` and fails with exit code 2.
+2. Someone opens the report and marks each group.
+3. Re-run the CI job: the replay finds the same groups, they start with those marks, and the job passes.
+
+A group that also contains steps nobody has marked, or steps that were marked both ways, is not carried and waits
+for a person. To re-read the marks without spending a new replay:
+
+```bash
+tapeback check --run tb-…   # exit 0 when the check passes, 2 while it is blocked; without --run, the latest run
+```
 
 Without `--agent`, `tapeback replay` compares candidate steps you already attached to the latest import (see below).
 
