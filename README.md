@@ -1,13 +1,17 @@
 # Tapeback CLI
 
-Verified-account trace comparison with redaction before upload. **This release compares explicit `expectedReply` and `candidateReply` responses** — it does not imply that a real model was executed. Replay comparisons and named reviews are persisted in your Tapeback workspace.
+Replays recorded conversations against your changed agent **in your own CI**, then sends the candidate steps to
+your Tapeback workspace, which compares every step with the recorded one, groups the steps that changed the same
+way and waits for a named decision on each group. Your agent calls your model provider under your own key; that
+traffic never passes through Tapeback.
 
 ## Install
 
-Install the public GitHub release tarball. This checks the distributed package itself, not an `npm install tapeback` shortcut, which is not this project.
+Install the public GitHub release tarball. This checks the distributed package itself, not an `npm install tapeback`
+shortcut, which is not this project.
 
 ```bash
-npm install --global https://github.com/chickibambonichicki/tapeback-cli/releases/download/v0.1.0/chickibambonichicki-tapeback-0.1.0.tgz
+npm install --global https://github.com/chickibambonichicki/tapeback-cli/releases/download/v0.2.0/chickibambonichicki-tapeback-0.2.0.tgz
 tapeback --version
 ```
 
@@ -20,24 +24,25 @@ npm test
 npm install --global .
 ```
 
-Package name: `@chickibambonichicki/tapeback`, version `0.1.0`; public registry availability is not asserted. Distribution is a GitHub release from the publisher account, not a cryptographic signature.
+Package name: `@chickibambonichicki/tapeback`, version `0.2.0`; public registry availability is not asserted.
+Distribution is a GitHub release from the publisher account, not a cryptographic signature.
 
-## First authenticated comparison
+## Log in
 
 1. Sign up or sign in to your Tapeback workspace.
-2. Generate a named API key in Settings. You see the full key once; Tapeback stores its SHA-256 digest, not the key itself.
-3. Log in and confirm persisted workspace state. Replace `tbk_…` with your actual key—not a test key.
+2. In Settings → CLI access, generate a named key. You see the full key once; Tapeback stores its SHA-256 digest.
+3. Log in and confirm the workspace:
 
 ```bash
 tapeback login --key tbk_…
 tapeback whoami
 ```
 
-`TAPEBACK_URL` changes the API endpoint. It defaults to `https://tapeback.codes`; HTTP is allowed only on loopback for local development.
+`TAPEBACK_URL` changes the API endpoint. It defaults to `https://tapeback.codes`; HTTP is allowed only on loopback for
+local development. Keys use 32 random bytes and a 90-day expiry. `tapeback logout` revokes the key and removes the
+local session file; `tapeback logout --local` removes local state only.
 
-Keys use 32 random bytes and a 90-day expiry. `tapeback logout` revokes the key and removes the local session file. `tapeback logout --local` removes local state only.
-
-## Save redaction before trace import
+## Save redaction, then import tapes
 
 `redaction.json`:
 
@@ -47,34 +52,80 @@ Keys use 32 random bytes and a 90-day expiry. `tapeback logout` revokes the key 
 
 ```bash
 tapeback rules save redaction.json
+tapeback import --file tapes.jsonl
 ```
 
-`import` filters secret-looking fields and email/card examples locally before request payload construction. Server redaction is enforced too. Text the rules remove is not sent upstream.
+`import` sends **every** line of the file, in parts of up to 200 tapes, after removing secret-looking fields and
+email/card text locally; the server applies the same rules again before anything is stored. If any line cannot be
+read, nothing is imported and every bad line is named.
+
+## Replay against your changed agent
 
 ```bash
-tapeback import --file traces.jsonl
-tapeback replay --pr "agent prompt refinement"
-tapeback report
+tapeback replay --agent "node ci/agent.mjs" --pr "$PR_TITLE" --fail-on-change
 ```
 
-Limits for this release: 1–2 traces per CLI import, 1MB input. Browser sample imports may contain a labelled example dataset. Routed CLI keys are scoped to one workspace and never accept ownership fields from callers.
-
-## Trace format
-
-Each JSONL line is an object with an explicit comparison:
+The CLI fetches a sample of the workspace's tapes (`--scope week` by default: the last 7 days; `latest-import` or
+`all`; `--sample 100`, at most 500), then for **every recorded agent step** starts your agent command once and writes
+the conversation up to that step to its stdin:
 
 ```json
-{"question":"Could you find my last order?","expectedReply":"Can I have the order number?","candidateReply":"Tool called: lookup without asking first."}
+{"tape":"<id>","step":3,"messages":[
+  {"role":"user","content":"Please check order 48213"},
+  {"role":"agent","tool":"lookup_order","args":{"order":"48213"}},
+  {"role":"tool","tool":"lookup_order","result":{"items":3,"shipped":2}}]}
 ```
 
-- `question`: string, required.
-- `expectedReply`: your saved reference response, required.
-- `candidateReply`: a changed response your own adapter/model produced, required.
-- `origin`: optional label, like `fixture-case-12`.
+Tool results come from the tape, so no real tool is called. Your command prints the agent's next step on stdout:
+plain text, `{"content":"…"}`, or `{"tool":"…","args":{…}}`. A minimal agent:
 
-The CLI **does not produce `candidateReply` using a model** in this release. Provide a captured or generated response yourself. Unchanged expected/candidate replies are accepted; they require no group review. Only actual output differences form changed groups. For the generic model-runner integration, follow the product release notes rather than assuming this comparison runner executes your agent or its tools.
+```js
+// ci/agent.mjs — reads the conversation, asks your model for the next step with the changed prompt
+let input = '';
+process.stdin.on('data', (c) => (input += c)).on('end', async () => {
+  const {messages} = JSON.parse(input);
+  const reply = await myAgent.nextStep(messages); // your code, your model provider, your key
+  console.log(JSON.stringify(reply));             // {"content":"…"} or {"tool":"…","args":{…}}
+});
+```
 
-Return to `replay`'s printed `/app/reports/<id>` link to give every changed group your full name, Expected/Regression and a reason. After completed review, optionally publish the comparison.
+Options: `--concurrency 4`, `--timeout 60` (seconds per step), `--fail-on-change` (exit code 2 when any conversation
+changed, so the pull request waits for review). The command prints each changed group and the report URL; open it
+to give every changed group your name, Expected or Regression, and a reason. After a full review you can publish a
+read-only link.
+
+Without `--agent`, `tapeback replay` compares candidate steps you already attached to the latest import (see below).
+
+## Tape format
+
+One JSON object per line:
+
+```json
+{"messages":[{"role":"user","content":"Where is my parcel?"},{"role":"agent","content":"What is the order number?"}]}
+```
+
+- `messages`: the recorded conversation. Roles `user`, `agent` (or `assistant`) and `tool`. An agent message has
+  `content`, or `tool` with `args`; a tool message has `result`.
+- `candidates` (optional): steps your own runner already produced, keyed by the index of the recorded agent message
+  they replace: `{"1":{"content":"…"}}`. Tapes with candidates can be compared without `--agent`.
+- `origin` (optional): a label such as `fixture-case-12`.
+
+The 0.1 format still works: `{"question":"…","expectedReply":"…","candidateReply":"…"}`, where `candidateReply` is
+optional when you replay with `--agent`.
+
+## How changes are grouped
+
+Each replayed step is compared with the recorded step and labelled: called a different tool, same tool with
+different arguments, skipped a question and called a tool, called a tool instead of answering, answered without the
+tool, refused or handed off, skipped a question, asked a new question, different facts stated, different answer, or
+reworded. Steps that differ only in case, punctuation or spacing count as unchanged. The report lists the
+conversations in every group.
+
+## Limits
+
+500 tapes per replay, 200 tapes and 900 KB per import request (the CLI splits larger files), 1 MB of replay
+results per run, and 120 requests a minute per key. The monthly replay cap counts
+replayed conversations and starts again on the first of each month (UTC).
 
 ## Test
 
@@ -83,4 +134,5 @@ npm test
 npm run pack:verify
 ```
 
-Security notes: report/authorization errors do not echo key values. The workspace API requires its matching ownership relationship for reads, imports, replays, reviews and publication. There is no fabricated production-user count in this package.
+Security notes: report and authorization errors do not echo key values. The workspace API requires its matching
+ownership relationship for reads, imports, replays, reviews and publication.
